@@ -10,6 +10,21 @@ final class XTargetResolver {
     static final String KEY_MODEL_URT_ITEM = "model.urtItemInterface";
     /** The app's own isAd(UrtTimelineItem) static predicate, when resolvable. */
     static final String KEY_MODEL_AD_HELPER = "model.adHelperIsAd";
+    /** The promoted-metadata value type (ad carrier field type). */
+    static final String KEY_MODEL_PROMOTED = "model.promotedMetadata";
+    /** UrtTimelineModule model class (container for module items, e.g. conversation threads). */
+    static final String KEY_MODEL_MODULE = "model.urtTimelineModule";
+    /** UrtTimelineModuleItem wrapper class inside UrtTimelineModule. */
+    static final String KEY_MODEL_MODULE_ITEM = "model.urtTimelineModuleItem";
+
+    /** UI-layer: PostDetailComponent transform(Success) -> Success. */
+    static final String KEY_UI_POST_DETAIL_TRANSFORM = "ui.postDetailTransform";
+    /** UI-layer: Compose URT timeline LazyColumn composables. */
+    static final String KEY_UI_COMPOSE_TIMELINE_D = "ui.composeTimelineD";
+    static final String KEY_UI_COMPOSE_TIMELINE_E = "ui.composeTimelineE";
+    /** UI-layer: Compose post renderer safety net and AvailablePost state class. */
+    static final String KEY_UI_COMPOSE_POST = "ui.composePost";
+    static final String KEY_UI_AVAILABLE_POST = "ui.availablePost";
 
     static final String TIER_STRONG = "fingerprint_strong";
     static final String TIER_WEAK = "fingerprint_weak";

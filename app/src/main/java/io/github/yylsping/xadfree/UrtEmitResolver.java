@@ -153,13 +153,22 @@ final class UrtEmitResolver {
      * next to a (modelInterface) -> TimelinePromotedMetadata companion.
      */
     ResolvedTarget resolveAdHelper(Class<?> modelInterface) {
+        return resolveAdHelper(modelInterface, null);
+    }
+
+    /**
+     * Resolves the app's own isAd predicate. The model interface and the
+     * promoted-metadata type are passed in because an obfuscated model layer
+     * has no semantic names to load by; the query uses the resolved types.
+     */
+    ResolvedTarget resolveAdHelper(Class<?> modelInterface, Class<?> promotedType) {
         if (modelInterface == null) {
             return null;
         }
         try {
             MethodDataList raw = bridge.findMethod(FindMethod.create()
                     .matcher(MethodMatcher.create()
-                            .paramTypes(MODEL_INTERFACE_NAME)
+                            .paramTypes(DescriptorUtils.classDescriptorOf(modelInterface))
                             .returnType("boolean")));
             List<MethodData> candidates = new ArrayList<>();
             for (MethodData method : raw) {
@@ -167,7 +176,8 @@ final class UrtEmitResolver {
                     Method instance = method.getMethodInstance(loader);
                     if (instance != null
                             && Modifier.isStatic(instance.getModifiers())
-                            && hasPromotedMetadataCompanion(instance.getDeclaringClass())) {
+                            && hasPromotedMetadataCompanion(instance.getDeclaringClass(),
+                                    modelInterface, promotedType)) {
                         candidates.add(method);
                     }
                 } catch (Throwable ignored) {
@@ -201,10 +211,12 @@ final class UrtEmitResolver {
     }
 
     /** Same declaring class also exposes (UrtTimelineItem) -> TimelinePromotedMetadata. */
-    private boolean hasPromotedMetadataCompanion(Class<?> declaring) {
+    private boolean hasPromotedMetadataCompanion(Class<?> declaring,
+                                                 Class<?> model, Class<?> promoted) {
+        if (model == null || promoted == null) {
+            return false;
+        }
         try {
-            Class<?> promoted = Class.forName(PROMOTED_METADATA_NAME, false, loader);
-            Class<?> model = Class.forName(MODEL_INTERFACE_NAME, false, loader);
             for (Method candidate : declaring.getDeclaredMethods()) {
                 if (Modifier.isStatic(candidate.getModifiers())
                         && candidate.getReturnType() == promoted

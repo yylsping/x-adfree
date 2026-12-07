@@ -511,9 +511,10 @@ public final class HookCoordinatorTest {
         coordinator.awaitWorkerIdleForTests();
         assertEquals(HookCoordinator.State.READY, coordinator.stateForTests());
 
-        // Three non-List strikes kill the hook (P1-3 true unhook) and demote.
+        // Enough non-List payloads to pass the tolerance limit kill the hook
+        // (P1-3 true unhook) and demote.
         FakeHookFramework.Install hook = framework.findById("xadfree-urt-emit-filter");
-        for (int i = 0; i < WitnessLogic.FAILURE_LIMIT; i++) {
+        for (int i = 0; i < WitnessLogic.FAILURE_LIMIT + 80; i++) {
             hook.fire("not-a-list", new Object());
         }
         coordinator.awaitWorkerIdleForTests();

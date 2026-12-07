@@ -112,7 +112,16 @@ public final class UrtEmitHooksTest {
         FakeHookFramework.Install install = install();
         Method method = emitMethod();
 
+        // A FlowCollector carries non-list payloads (completion signals and
+        // single values) on a correctly hooked method, so those are tolerated
+        // up to the limit and only then count as a wrong hook.
         for (int i = 0; i < WitnessLogic.FAILURE_LIMIT; i++) {
+            install.fire("not-a-list", new Object());
+        }
+        assertTrue("tolerated below the limit", events.isEmpty());
+        assertFalse(install.isUnhooked());
+
+        for (int i = 0; i < 80; i++) {
             install.fire("not-a-list", new Object());
         }
 
@@ -340,7 +349,9 @@ public final class UrtEmitHooksTest {
     @Test
     public void concurrentStrikesFailAndUnhookExactlyOnce() throws Exception {
         final FakeHookFramework.Install install = install();
-        int threads = 8;
+        // Enough concurrent non-list payloads to pass the tolerance limit, so
+        // the exactly-once unhook path is still exercised.
+        int threads = 80;
         final CountDownLatch start = new CountDownLatch(1);
         List<Thread> workers = new ArrayList<>();
         for (int t = 0; t < threads; t++) {
@@ -409,7 +420,7 @@ public final class UrtEmitHooksTest {
     @Test
     public void deadStateLateCallbacksAreInert() throws Exception {
         FakeHookFramework.Install install = install();
-        for (int i = 0; i < WitnessLogic.FAILURE_LIMIT; i++) {
+        for (int i = 0; i < WitnessLogic.FAILURE_LIMIT + 80; i++) {
             install.fire("not-a-list", new Object());
         }
         assertEquals(1, events.size());

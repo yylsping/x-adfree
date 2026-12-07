@@ -83,6 +83,31 @@ public final class UrtListFilterTest {
                 detector.detect(new PlainEntry("tweet-1")).verdict);
     }
 
+    @Test
+    public void obfuscatedPureAdModuleIsDroppedAndMixedModuleIsRebuilt() {
+        detector.setModelInterface(ObfItem.class);
+        detector.setPromotedMetadataType(ObfPromoted.class);
+        detector.setModuleTypes(ObfModule.class, ObfModuleItem.class);
+
+        ObfPost organic = new ObfPost("tweet-organic", null);
+        ObfPost ad = new ObfPost("tweet-ad", new ObfPromoted());
+        ObfModule pureAdModule = new ObfModule(
+                Collections.singletonList(new ObfModuleItem(ad)), "conv-ad");
+        ObfModule mixedModule = new ObfModule(
+                Arrays.asList(new ObfModuleItem(organic), new ObfModuleItem(ad)),
+                "conv-mixed");
+        ObfPost topLevel = new ObfPost("tweet-top", null);
+
+        List<?> result = filter.filter(Arrays.asList(topLevel, pureAdModule, mixedModule));
+
+        assertEquals(2, result.size());
+        assertSame(topLevel, result.get(0));
+        ObfModule rebuilt = (ObfModule) result.get(1);
+        assertEquals("conv-mixed", rebuilt.f);
+        assertEquals(1, rebuilt.c().size());
+        assertSame(organic, rebuilt.c().get(0).a);
+    }
+
     public static final class Throwing {
         public Object getPromotedMetadata() {
             throw new IllegalStateException("broken");
@@ -128,6 +153,79 @@ public final class UrtListFilterTest {
 
         public Object getItem() {
             return item;
+        }
+    }
+
+    public interface ObfItem {
+        String a();
+
+        long p();
+
+        Object s();
+    }
+
+    public static final class ObfPromoted {
+    }
+
+    public static final class ObfPost implements ObfItem {
+        public final String c;
+        public final ObfPromoted e;
+
+        public ObfPost(String id, ObfPromoted promoted) {
+            this.c = id;
+            this.e = promoted;
+        }
+
+        @Override
+        public String a() {
+            return c;
+        }
+
+        @Override
+        public long p() {
+            return 1L;
+        }
+
+        @Override
+        public Object s() {
+            return null;
+        }
+    }
+
+    public static final class ObfModuleItem {
+        public final ObfItem a;
+
+        public ObfModuleItem(ObfItem a) {
+            this.a = a;
+        }
+    }
+
+    public static final class ObfModule implements ObfItem {
+        public final List<ObfModuleItem> a;
+        public final String f;
+
+        public ObfModule(List<ObfModuleItem> a, String f) {
+            this.a = a;
+            this.f = f;
+        }
+
+        public List<ObfModuleItem> c() {
+            return a;
+        }
+
+        @Override
+        public String a() {
+            return f;
+        }
+
+        @Override
+        public long p() {
+            return 2L;
+        }
+
+        @Override
+        public Object s() {
+            return null;
         }
     }
 }

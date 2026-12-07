@@ -125,7 +125,10 @@ final class UrtEmitHooks {
                              HookFramework.HookInvocation invocation) {
         Object argument = invocation.getArg(0);
         if (!(argument instanceof List<?>)) {
-            witness.failure("argNotList");
+            // A FlowCollector emit also carries non-list payloads (completion
+            // signals and single values). Those say nothing about whether the
+            // hook is on the right method, so they must not disarm it.
+            witness.nonListSeen();
             return invocation.proceed();
         }
         List<?> incoming = (List<?>) argument;
@@ -189,10 +192,19 @@ final class UrtEmitHooks {
      * still passes content through untouched.
      */
     private final class WitnessState {
+        /** Wrapper-only calls tolerated before counting real failures. */
+        private static final int UNSHAPED_GRACE = 8;
+        /** Non-list payloads tolerated before the hook is considered wrong. */
+        private static final int NON_LIST_LIMIT = 64;
+
         private final String descriptor;
         private int failures;
         private boolean passed;
         private boolean dead;
+        /** Wrapper-only invocations seen before any entry-shaped batch. */
+        private int unshapedSeen;
+        /** Non-list payloads seen on the emit. */
+        private int nonListCount;
 
         WitnessState(String descriptor) {
             this.descriptor = descriptor;
@@ -240,11 +252,17 @@ final class UrtEmitHooks {
                     notifyPassed = true;
                     allowFiltering = true;
                 } else if (decision == WitnessLogic.Decision.STRIKE) {
-                    failures++;
-                    failuresForLog = failures;
-                    if (WitnessLogic.limitReached(failures)) {
-                        dead = true;
-                        failReason = "shapeMismatchLimit";
+                    // The repository emits wrapper-only lists before the first
+                    // real timeline batch. Give those calls a grace window so
+                    // a correct hook is not disarmed before any entry flows.
+                    unshapedSeen++;
+                    if (unshapedSeen > UNSHAPED_GRACE) {
+                        failures++;
+                        failuresForLog = failures;
+                        if (WitnessLogic.limitReached(failures)) {
+                            dead = true;
+                            failReason = "shapeMismatchLimit";
+                        }
                     }
                 }
             }
@@ -289,6 +307,31 @@ final class UrtEmitHooks {
             }
         }
 
+        /**
+         * A non-list payload on the emit. A FlowCollector carries completion
+         * signals and single values too, so these are expected on a correctly
+         * hooked method and are tolerated; only a hook that never sees a list
+         * at all is wrong.
+         */
+        void nonListSeen() {
+            boolean failNow = false;
+            synchronized (this) {
+                if (dead || passed) {
+                    return;
+                }
+                nonListCount++;
+                if (nonListCount > NON_LIST_LIMIT) {
+                    dead = true;
+                    failNow = true;
+                }
+            }
+            if (failNow) {
+                log.info("witness target=urt_emit state=failed descriptor=" + descriptor
+                        + " reason=argNotList action=unhook");
+                unhookByWitness(descriptor, "argNotList");
+            }
+        }
+
         /** True unhook (P1-3): registry removal, handle teardown, then notify. */
         private void unhookByWitness(String descriptor, String reason) {
             unhook(descriptor);
@@ -304,17 +347,34 @@ final class UrtEmitHooks {
                 if (element == null) {
                     continue;
                 }
-                if (detector.looksLikeModelType(element.getClass())) {
+                Class<?> type = element.getClass();
+                if (detector.looksLikeModelType(type)) {
                     return element;
                 }
-                AdDetector.InspectionPlan plan = detector.planOf(element.getClass());
-                if (plan != null && plan.entryId != null) {
+                AdDetector.InspectionPlan plan = detector.planOf(type);
+                if (plan == null) {
+                    continue;
+                }
+                if (plan.entryId != null
+                        && plan.entryId.getDeclaringClass().isInstance(element)) {
                     try {
                         if (plan.entryId.invoke(element) instanceof String) {
                             return element;
                         }
                     } catch (Throwable ignored) {
                     }
+                }
+                // Obfuscated model layer: the interface accessor discovered by
+                // shape is the only entry-id reader available.
+                if (detector.entryIdOf(element) instanceof String) {
+                    return element;
+                }
+                // A promoted-metadata carrier is an entry even without an
+                // entry-id accessor.
+                if (plan.promotedByType != null
+                        || AdDetector.InspectionPlan.readPromotedField(element,
+                                detector.promotedMetadataType()) != null) {
+                    return element;
                 }
             }
             return null;

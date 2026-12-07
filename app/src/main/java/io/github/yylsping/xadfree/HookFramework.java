@@ -17,6 +17,10 @@ interface HookFramework {
 
     /** One live interception; mirrors the libxposed hook chain subset in use. */
     interface HookInvocation {
+        default Object getThisObject() {
+            return null;
+        }
+
         Object getArg(int index);
 
         int argCount();

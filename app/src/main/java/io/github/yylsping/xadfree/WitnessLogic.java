@@ -30,6 +30,17 @@ final class WitnessLogic {
     private WitnessLogic() {
     }
 
+    /**
+     * Decides one observed invocation of the hooked emit.
+     *
+     * <p>The emitted list is not purely timeline entries: X also emits
+     * single-element lists holding a wrapper or metadata object that
+     * implements no entry interface, and those calls arrive before the first
+     * real timeline batch. A list is proven by containing at least one
+     * entry-shaped element; a list without one is only negative evidence when
+     * it has been seen many times, because a correctly installed hook would
+     * otherwise be disarmed before any real timeline data flows through it.
+     */
     static Decision onInvocation(boolean argIsList, List<?> sample, boolean shapedFound) {
         if (!argIsList) {
             return Decision.STRIKE;

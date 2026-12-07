@@ -185,19 +185,31 @@ final class XTargetVerifier {
             if (!type.isInterface()) {
                 return "not an interface";
             }
-            Method entryId;
+            // Semantic accessor names first: still exact on unobfuscated
+            // model layers.
             try {
-                entryId = type.getMethod("getEntryId");
-            } catch (NoSuchMethodException ignored) {
-                return "missing getEntryId";
-            }
-            if (entryId.getReturnType() != String.class) {
-                return "getEntryId does not return String";
-            }
-            try {
+                Method entryId = type.getMethod("getEntryId");
+                if (entryId.getReturnType() != String.class) {
+                    return "getEntryId does not return String";
+                }
                 type.getMethod("getSortIndex");
+                return null;
             } catch (NoSuchMethodException ignored) {
-                return "missing getSortIndex";
+                // Fall through to the shape check below.
+            }
+            // Obfuscated model layer: accept the interface when its abstract
+            // accessor shapes match (String + long + one reference), which is
+            // what the structural resolver fingerprints.
+            ModelInterfaceResolver.Accessors accessors =
+                    ModelInterfaceResolver.accessorsOf(type);
+            if (accessors.entryId == null) {
+                return "missing entryId-shaped accessor";
+            }
+            if (accessors.entryId.getReturnType() != String.class) {
+                return "entryId-shaped accessor does not return String";
+            }
+            if (accessors.sortIndex == null) {
+                return "missing sortIndex-shaped accessor";
             }
             return null;
         } catch (Throwable throwable) {

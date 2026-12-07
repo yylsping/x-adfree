@@ -263,17 +263,36 @@ final class RuntimeWitness {
     }
 
     private boolean isShaped(Object element) {
-        if (detector.looksLikeModelType(element.getClass())) {
+        Class<?> type = element.getClass();
+        if (detector.looksLikeModelType(type)) {
             return true;
         }
-        AdDetector.InspectionPlan plan = detector.planOf(element.getClass());
-        if (plan != null && plan.entryId != null) {
+        AdDetector.InspectionPlan plan = detector.planOf(type);
+        if (plan == null) {
+            return false;
+        }
+        // Semantic accessor first, then the shape-discovered interface
+        // accessor: on an obfuscated model layer only the latter exists, and
+        // without it every element would look unshaped and disarm the hook.
+        if (plan.entryId != null
+                && plan.entryId.getDeclaringClass().isInstance(element)) {
             try {
-                return plan.entryId.invoke(element) instanceof String;
+                if (plan.entryId.invoke(element) instanceof String) {
+                    return true;
+                }
             } catch (Throwable ignored) {
             }
         }
-        return false;
+        if (detector.entryIdOf(element) instanceof String) {
+            return true;
+        }
+        // A promoted-metadata carrier is by definition a timeline entry, and
+        // the field is readable even when no matching accessor is declared.
+        if (plan.promotedByType != null) {
+            return true;
+        }
+        return AdDetector.InspectionPlan.readPromotedField(element,
+                detector.promotedMetadataType()) != null;
     }
 
     private static final class Probe {

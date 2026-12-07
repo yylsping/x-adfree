@@ -65,6 +65,11 @@ final class XposedHookFramework implements HookFramework {
         }
 
         @Override
+        public Object getThisObject() {
+            return chain.getThisObject();
+        }
+
+        @Override
         public Object getArg(int index) {
             return chain.getArg(index);
         }
