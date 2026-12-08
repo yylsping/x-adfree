@@ -467,6 +467,11 @@ public final class UiComposeHooksTest {
             this.a = a;
             this.b = b;
         }
+
+        public FakeSuccessState(String a, FakePersistentList<?> b,
+                                int mask, UrtListFilterTest.DefaultConstructorMarker marker) {
+            throw new AssertionError("DefaultConstructorMarker constructor must be excluded");
+        }
     }
 
     /** Mimics kotlinx.collections.immutable.implementations.immutableList.a (f=removeAt, h=set). */

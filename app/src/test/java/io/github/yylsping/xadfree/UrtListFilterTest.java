@@ -171,6 +171,59 @@ public final class UrtListFilterTest {
         assertEquals(AdDetector.HelperWitnessState.VERIFIED, detector.helperWitnessState());
     }
 
+    @Test
+    public void mixedModuleWithKotlinDefaultParametersAndMarkerConstructorsRebuildsCleanly() {
+        detector.setModelInterface(ObfItem.class);
+        detector.setPromotedMetadataType(ObfPromoted.class);
+        detector.setModuleTypes(ObfDefaultArgModule.class, ObfModuleItem.class);
+
+        ObfPost organic = new ObfPost("tweet-organic", null);
+        ObfPost ad = new ObfPost("tweet-ad", new ObfPromoted());
+
+        // 1. Obfuscated Kotlin model with default parameters: exposes both a 6-arg
+        //    (..., int mask, DefaultConstructorMarker) constructor and a 5-arg
+        //    R8-pruned (..., int mask) constructor with more params than the 4-arg
+        //    primary constructor, plus a trailing lazy field.
+        ObfDefaultArgModule obfMixed = new ObfDefaultArgModule(
+                Arrays.asList(new ObfModuleItem(organic), new ObfModuleItem(ad)),
+                "custom-header",
+                "custom-footer",
+                "conv-default");
+
+        List<?> obfResult = filter.filter(Collections.singletonList(obfMixed));
+        assertEquals(1, obfResult.size());
+        ObfDefaultArgModule obfRebuilt = (ObfDefaultArgModule) obfResult.get(0);
+        assertFalse(obfRebuilt == obfMixed);
+        assertEquals("custom-header", obfRebuilt.b);
+        assertEquals("custom-footer", obfRebuilt.c);
+        assertEquals("conv-default", obfRebuilt.f);
+        assertEquals(1, obfRebuilt.c().size());
+        assertSame(organic, obfRebuilt.c().get(0).a);
+
+        // 2. Unobfuscated Kotlin data-class module with component1..4 accessors,
+        //    alphabetical field layout differing from constructor order, and a
+        //    6-arg DefaultConstructorMarker constructor.
+        detector.setModuleTypes(NamedKotlinDefaultArgModule.class, ModuleItem.class);
+        PlainEntry plainOrganic = new PlainEntry("tweet-1");
+        PlainEntry plainAd = new PlainEntry("promoted-tweet-2");
+        NamedKotlinDefaultArgModule namedMixed = new NamedKotlinDefaultArgModule(
+                Arrays.asList(new ModuleItem(plainOrganic), new ModuleItem(plainAd)),
+                "named-header",
+                "named-footer",
+                "conv-named");
+
+        List<?> namedResult = filter.filter(Collections.singletonList(namedMixed));
+        assertEquals(1, namedResult.size());
+        NamedKotlinDefaultArgModule namedRebuilt =
+                (NamedKotlinDefaultArgModule) namedResult.get(0);
+        assertFalse(namedRebuilt == namedMixed);
+        assertEquals("named-header", namedRebuilt.header);
+        assertEquals("named-footer", namedRebuilt.footer);
+        assertEquals("conv-named", namedRebuilt.entryId);
+        assertEquals(1, namedRebuilt.getItems().size());
+        assertSame(plainOrganic, namedRebuilt.getItems().get(0).getItem());
+    }
+
     public static final class Throwing {
         public Object getPromotedMetadata() {
             throw new IllegalStateException("broken");
@@ -361,6 +414,102 @@ public final class UrtListFilterTest {
     public static final class FakeObfAdHelper {
         public static boolean isAd(ObfItem item) {
             return item instanceof ObfPost && ((ObfPost) item).e != null;
+        }
+    }
+
+    /** Mirrors kotlin.jvm.internal.DefaultConstructorMarker by simple name suffix. */
+    public static final class DefaultConstructorMarker {
+        private DefaultConstructorMarker() {
+        }
+    }
+
+    public static final class ObfDefaultArgModule implements ObfItem {
+        public final List<ObfModuleItem> a;
+        public final String b;
+        public final String c;
+        public final String f;
+        /** Trailing lazy delegate field (mirrors kotlin.Lazy field j on UrtTimelineModule). */
+        public final Object j;
+
+        /** Primary 4-arg constructor. */
+        public ObfDefaultArgModule(List<ObfModuleItem> a, String b, String c, String f) {
+            this.a = a;
+            this.b = b;
+            this.c = c;
+            this.f = f;
+            this.j = a;
+        }
+
+        /** R8-pruned 5-arg default-mask constructor (more params than primary, incompatible mask). */
+        public ObfDefaultArgModule(List<ObfModuleItem> a, String b, String c, String f, int mask) {
+            this(a, (mask & 2) != 0 ? null : b, (mask & 4) != 0 ? null : c, f);
+        }
+
+        /** Standard Kotlin 6-arg default-parameter constructor (highest parameter count). */
+        public ObfDefaultArgModule(List<ObfModuleItem> a, String b, String c, String f,
+                                   int mask, DefaultConstructorMarker marker) {
+            throw new AssertionError("DefaultConstructorMarker constructor must be excluded");
+        }
+
+        public List<ObfModuleItem> c() {
+            return a;
+        }
+
+        @Override
+        public String a() {
+            return f;
+        }
+
+        @Override
+        public long p() {
+            return 2L;
+        }
+
+        @Override
+        public Object s() {
+            return null;
+        }
+    }
+
+    public static final class NamedKotlinDefaultArgModule {
+        // Declared alphabetically (not constructor order) to mirror DEX field ordering.
+        public final String entryId;
+        public final String footer;
+        public final String header;
+        public final List<ModuleItem> innerContent;
+
+        public NamedKotlinDefaultArgModule(List<ModuleItem> innerContent, String header,
+                                           String footer, String entryId) {
+            this.innerContent = innerContent;
+            this.header = header;
+            this.footer = footer;
+            this.entryId = entryId;
+        }
+
+        public NamedKotlinDefaultArgModule(List<ModuleItem> innerContent, String header,
+                                           String footer, String entryId,
+                                           int mask, DefaultConstructorMarker marker) {
+            throw new AssertionError("DefaultConstructorMarker constructor must be excluded");
+        }
+
+        public List<ModuleItem> getItems() {
+            return innerContent;
+        }
+
+        public List<ModuleItem> component1() {
+            return innerContent;
+        }
+
+        public String component2() {
+            return header;
+        }
+
+        public String component3() {
+            return footer;
+        }
+
+        public String component4() {
+            return entryId;
         }
     }
 }

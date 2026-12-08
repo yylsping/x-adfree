@@ -227,8 +227,10 @@ final class AdDetector {
     }
 
     /**
-     * Rebuilds a mixed module containing only {@code keptItems}. Returns null
-     * if no compatible constructor is found (caller should fail open).
+     * Rebuilds a mixed module containing only {@code keptItems}. Excludes
+     * synthetic and Kotlin/serialization marker constructors, orders remaining
+     * public constructors by parameter count descending, and tries each
+     * candidate until one can be completely populated (caller fails open on null).
      */
     Object rebuildModuleWithoutAds(Object module, java.util.List<?> keptItems) {
         if (module == null || keptItems == null) {
@@ -236,48 +238,84 @@ final class AdDetector {
         }
         try {
             Class<?> type = module.getClass();
-            java.lang.reflect.Constructor<?> best = null;
+            java.util.List<java.lang.reflect.Constructor<?>> candidates = new java.util.ArrayList<>();
             for (java.lang.reflect.Constructor<?> ctor : type.getConstructors()) {
+                if (isCompilerGeneratedConstructor(ctor)) {
+                    continue;
+                }
                 Class<?>[] params = ctor.getParameterTypes();
-                if (params.length >= 2 && params[0] == java.util.List.class) {
-                    if (best == null || params.length > best.getParameterCount()) {
-                        best = ctor;
+                if (params.length >= 2 && java.util.List.class.isAssignableFrom(params[0])) {
+                    candidates.add(ctor);
+                }
+            }
+            if (candidates.isEmpty()) {
+                return null;
+            }
+            candidates.sort((left, right) ->
+                    Integer.compare(right.getParameterCount(), left.getParameterCount()));
+
+            java.util.List<java.lang.reflect.Field> instanceFields = null;
+            for (java.lang.reflect.Constructor<?> ctor : candidates) {
+                Class<?>[] params = ctor.getParameterTypes();
+                Object[] componentArgs = readDataClassComponents(module, params, keptItems);
+                if (componentArgs != null) {
+                    try {
+                        ctor.setAccessible(true);
+                        return ctor.newInstance(componentArgs);
+                    } catch (Throwable ignored) {
                     }
                 }
-            }
-            if (best == null) {
-                return null;
-            }
-            Class<?>[] params = best.getParameterTypes();
-            Object[] componentArgs = readDataClassComponents(module, params, keptItems);
-            if (componentArgs != null) {
-                best.setAccessible(true);
-                return best.newInstance(componentArgs);
-            }
-            java.util.List<java.lang.reflect.Field> instanceFields = new java.util.ArrayList<>();
-            for (java.lang.reflect.Field field : type.getDeclaredFields()) {
-                if (!java.lang.reflect.Modifier.isStatic(field.getModifiers())) {
-                    field.setAccessible(true);
-                    instanceFields.add(field);
+                if (instanceFields == null) {
+                    instanceFields = new java.util.ArrayList<>();
+                    for (java.lang.reflect.Field field : type.getDeclaredFields()) {
+                        if (!java.lang.reflect.Modifier.isStatic(field.getModifiers())) {
+                            field.setAccessible(true);
+                            instanceFields.add(field);
+                        }
+                    }
+                }
+                if (instanceFields.size() < params.length) {
+                    continue;
+                }
+                Object[] args = new Object[params.length];
+                args[0] = new java.util.ArrayList<>(keptItems);
+                boolean compatible = true;
+                for (int index = 1; index < params.length; index++) {
+                    java.lang.reflect.Field field = instanceFields.get(index);
+                    if (!params[index].isAssignableFrom(field.getType())) {
+                        compatible = false;
+                        break;
+                    }
+                    args[index] = field.get(module);
+                }
+                if (!compatible) {
+                    continue;
+                }
+                try {
+                    ctor.setAccessible(true);
+                    return ctor.newInstance(args);
+                } catch (Throwable ignored) {
+                    // Try next compatible constructor candidate.
                 }
             }
-            if (instanceFields.size() < params.length) {
-                return null;
-            }
-            Object[] args = new Object[params.length];
-            args[0] = new java.util.ArrayList<>(keptItems);
-            for (int index = 1; index < params.length; index++) {
-                java.lang.reflect.Field field = instanceFields.get(index);
-                if (!params[index].isAssignableFrom(field.getType())) {
-                    return null;
-                }
-                args[index] = field.get(module);
-            }
-            best.setAccessible(true);
-            return best.newInstance(args);
+            return null;
         } catch (Throwable ignored) {
             return null;
         }
+    }
+
+    static boolean isCompilerGeneratedConstructor(java.lang.reflect.Constructor<?> ctor) {
+        if (ctor.isSynthetic()) {
+            return true;
+        }
+        for (Class<?> param : ctor.getParameterTypes()) {
+            String name = param.getName();
+            if (name.endsWith("DefaultConstructorMarker")
+                    || name.endsWith("SerializationConstructorMarker")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static Object[] readDataClassComponents(Object instance,

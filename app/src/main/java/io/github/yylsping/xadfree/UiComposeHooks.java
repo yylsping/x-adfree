@@ -285,13 +285,24 @@ final class UiComposeHooks {
                     fields.add(f);
                 }
             }
+            List<Constructor<?>> candidates = new ArrayList<>();
             for (Constructor<?> ctor : type.getConstructors()) {
+                if (!AdDetector.isCompilerGeneratedConstructor(ctor)) {
+                    candidates.add(ctor);
+                }
+            }
+            candidates.sort((left, right) ->
+                    Integer.compare(right.getParameterCount(), left.getParameterCount()));
+            for (Constructor<?> ctor : candidates) {
                 Class<?>[] params = ctor.getParameterTypes();
                 Object[] componentArgs = readSuccessComponents(
                         success, params, originalList, newList);
                 if (componentArgs != null) {
-                    ctor.setAccessible(true);
-                    return ctor.newInstance(componentArgs);
+                    try {
+                        ctor.setAccessible(true);
+                        return ctor.newInstance(componentArgs);
+                    } catch (Throwable ignored) {
+                    }
                 }
                 if (params.length > fields.size()) {
                     continue;
@@ -313,8 +324,11 @@ final class UiComposeHooks {
                     }
                 }
                 if (compatible && replacedList) {
-                    ctor.setAccessible(true);
-                    return ctor.newInstance(args);
+                    try {
+                        ctor.setAccessible(true);
+                        return ctor.newInstance(args);
+                    } catch (Throwable ignored) {
+                    }
                 }
             }
         } catch (Throwable ignored) {
