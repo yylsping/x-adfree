@@ -142,6 +142,8 @@ final class UiTargetResolver {
         }
         Method methodD = null;
         Method methodE = null;
+        boolean ambiguousD = false;
+        boolean ambiguousE = false;
         for (Method m : urtUi.getDeclaredMethods()) {
             if (!Modifier.isStatic(m.getModifiers()) || m.getReturnType() != void.class) {
                 continue;
@@ -161,20 +163,32 @@ final class UiTargetResolver {
                     && params[n - 3] == int.class
                     && params[n - 2] == int.class
                     && params[n - 1] == int.class) {
-                methodD = m;
+                if (methodD != null) {
+                    ambiguousD = true;
+                } else {
+                    methodD = m;
+                }
             } else if (n >= 2
                     && "androidx.compose.runtime.Composer".equals(params[n - 2].getName())
                     && params[n - 1] == int.class) {
-                methodE = m;
+                if (methodE != null) {
+                    ambiguousE = true;
+                } else {
+                    methodE = m;
+                }
             }
         }
-        if (methodD != null) {
+        if (ambiguousD) {
+            log.info("resolver target=ui.composeTimelineD ambiguous=true");
+        } else if (methodD != null) {
             out.put(XTargetResolver.KEY_UI_COMPOSE_TIMELINE_D,
                     methodTarget(XTargetResolver.KEY_UI_COMPOSE_TIMELINE_D, methodD));
             log.info("resolver target=ui.composeTimelineD method="
                     + UrtEmitResolver.dexDescriptorOf(methodD));
         }
-        if (methodE != null) {
+        if (ambiguousE) {
+            log.info("resolver target=ui.composeTimelineE ambiguous=true");
+        } else if (methodE != null) {
             out.put(XTargetResolver.KEY_UI_COMPOSE_TIMELINE_E,
                     methodTarget(XTargetResolver.KEY_UI_COMPOSE_TIMELINE_E, methodE));
             log.info("resolver target=ui.composeTimelineE method="
@@ -185,6 +199,6 @@ final class UiTargetResolver {
     private static ResolvedTarget methodTarget(String key, Method method) {
         return new ResolvedTarget(key, XTargetResolver.TIER_STRONG,
                 DescriptorUtils.classDescriptorOf(method.getDeclaringClass()),
-                UrtEmitResolver.dexDescriptorOf(method), 0, true);
+                UrtEmitResolver.dexDescriptorOf(method), 0, false);
     }
 }

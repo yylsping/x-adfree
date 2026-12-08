@@ -141,7 +141,9 @@ final class UrtEmitHooks {
         try {
             List<?> filtered = filter.filter(incoming);
             if (filtered != incoming) {
-                long removed = incoming.size() - filtered.size();
+                // Rebuilding a mixed module removes nested ad items in place
+                // without shrinking top-level size; count at least 1 removal.
+                long removed = Math.max(1L, incoming.size() - filtered.size());
                 calls.incrementAndGet();
                 removals.addAndGet(removed);
                 logRemoval(descriptor, incoming.size(), removed);
@@ -287,26 +289,6 @@ final class UrtEmitHooks {
             return allowFiltering;
         }
 
-        /** Exactly-once failure path: only the dead false→true transition fires. */
-        void failure(String reason) {
-            boolean failNow = false;
-            synchronized (this) {
-                if (dead) {
-                    return;
-                }
-                failures++;
-                if (WitnessLogic.limitReached(failures)) {
-                    dead = true;
-                    failNow = true;
-                }
-            }
-            if (failNow) {
-                log.info("witness target=urt_emit state=failed descriptor=" + descriptor
-                        + " reason=" + reason + " action=unhook");
-                unhookByWitness(descriptor, reason);
-            }
-        }
-
         /**
          * A non-list payload on the emit. A FlowCollector carries completion
          * signals and single values too, so these are expected on a correctly
@@ -344,36 +326,7 @@ final class UrtEmitHooks {
             int limit = WitnessLogic.ProbeEvidence.sampleCap(incoming.size());
             for (int index = 0; index < limit; index++) {
                 Object element = incoming.get(index);
-                if (element == null) {
-                    continue;
-                }
-                Class<?> type = element.getClass();
-                if (detector.looksLikeModelType(type)) {
-                    return element;
-                }
-                AdDetector.InspectionPlan plan = detector.planOf(type);
-                if (plan == null) {
-                    continue;
-                }
-                if (plan.entryId != null
-                        && plan.entryId.getDeclaringClass().isInstance(element)) {
-                    try {
-                        if (plan.entryId.invoke(element) instanceof String) {
-                            return element;
-                        }
-                    } catch (Throwable ignored) {
-                    }
-                }
-                // Obfuscated model layer: the interface accessor discovered by
-                // shape is the only entry-id reader available.
-                if (detector.entryIdOf(element) instanceof String) {
-                    return element;
-                }
-                // A promoted-metadata carrier is an entry even without an
-                // entry-id accessor.
-                if (plan.promotedByType != null
-                        || AdDetector.InspectionPlan.readPromotedField(element,
-                                detector.promotedMetadataType()) != null) {
+                if (detector.isShapedEntry(element)) {
                     return element;
                 }
             }

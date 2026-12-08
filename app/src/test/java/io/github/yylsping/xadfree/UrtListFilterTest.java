@@ -108,6 +108,69 @@ public final class UrtListFilterTest {
         assertSame(organic, rebuilt.c().get(0).a);
     }
 
+    @Test
+    public void moduleClassifiedAsAdItselfIsDroppedEvenWhenChildrenAreOrganic() {
+        detector.setModelInterface(ObfItem.class);
+        detector.setPromotedMetadataType(ObfPromoted.class);
+        detector.setModuleTypes(ObfPromotedCarrierModule.class, ObfModuleItem.class);
+
+        ObfPost organicChild = new ObfPost("tweet-organic-child", null);
+        ObfPost adChild = new ObfPost("tweet-ad-child", new ObfPromoted());
+        ObfPost topLevelOrganic = new ObfPost("tweet-top", null);
+
+        // 1. Module carries promoted entryId prefix while its child is ordinary content.
+        ObfPromotedCarrierModule promotedIdModule = new ObfPromotedCarrierModule(
+                Collections.singletonList(new ObfModuleItem(organicChild)),
+                "promoted-module-1",
+                null);
+        // 2. Module carries promotedMetadata field directly with ordinary and mixed children.
+        ObfPromotedCarrierModule promotedFieldModule = new ObfPromotedCarrierModule(
+                Collections.singletonList(new ObfModuleItem(organicChild)),
+                "carousel-1",
+                new ObfPromoted());
+        ObfPromotedCarrierModule promotedMixedModule = new ObfPromotedCarrierModule(
+                Arrays.asList(new ObfModuleItem(organicChild), new ObfModuleItem(adChild)),
+                "carousel-2",
+                new ObfPromoted());
+
+        List<?> result = filter.filter(Arrays.asList(
+                topLevelOrganic, promotedIdModule, promotedFieldModule, promotedMixedModule));
+
+        assertEquals(Collections.singletonList(topLevelOrganic), result);
+    }
+
+    @Test
+    public void obfuscatedNestedTrendAndEventSummaryPromotedPayloadsAreDetected() {
+        detector.setModelInterface(ObfItem.class);
+        detector.setPromotedMetadataType(ObfPromoted.class);
+
+        ObfTrendWrapper organicTrend = new ObfTrendWrapper(
+                new ObfTrendPayload("Organic Trend", null), "trend-organic");
+        ObfTrendWrapper promotedTrend = new ObfTrendWrapper(
+                new ObfTrendPayload("Sponsored Trend", new ObfPromoted()), "trend-sponsored");
+
+        assertEquals(AdDetector.Verdict.NOT_AD, detector.detect(organicTrend).verdict);
+        assertEquals(AdDetector.Verdict.AD, detector.detect(promotedTrend).verdict);
+
+        List<?> filtered = filter.filter(Arrays.asList(organicTrend, promotedTrend));
+        assertEquals(Collections.singletonList(organicTrend), filtered);
+    }
+
+    @Test
+    public void obfuscatedModelEntriesParticipateInAdHelperSemanticWitness() throws Exception {
+        detector.setModelInterface(ObfItem.class);
+        detector.setPromotedMetadataType(ObfPromoted.class);
+        detector.setAppIsAd(FakeObfAdHelper.class.getDeclaredMethod("isAd", ObfItem.class));
+
+        assertEquals(AdDetector.HelperWitnessState.UNVERIFIED, detector.helperWitnessState());
+        for (int i = 0; i < AdDetector.HELPER_MIN_SAMPLES - 1; i++) {
+            detector.detect(new ObfPost("tweet-" + i, null));
+        }
+        detector.detect(new ObfPost("tweet-ad", new ObfPromoted()));
+
+        assertEquals(AdDetector.HelperWitnessState.VERIFIED, detector.helperWitnessState());
+    }
+
     public static final class Throwing {
         public Object getPromotedMetadata() {
             throw new IllegalStateException("broken");
@@ -226,6 +289,78 @@ public final class UrtListFilterTest {
         @Override
         public Object s() {
             return null;
+        }
+    }
+
+    public static final class ObfPromotedCarrierModule implements ObfItem {
+        public final List<ObfModuleItem> a;
+        public final String f;
+        public final ObfPromoted g;
+
+        public ObfPromotedCarrierModule(List<ObfModuleItem> a, String f, ObfPromoted g) {
+            this.a = a;
+            this.f = f;
+            this.g = g;
+        }
+
+        public List<ObfModuleItem> c() {
+            return a;
+        }
+
+        @Override
+        public String a() {
+            return f;
+        }
+
+        @Override
+        public long p() {
+            return 2L;
+        }
+
+        @Override
+        public Object s() {
+            return null;
+        }
+    }
+
+    public static final class ObfTrendPayload {
+        public final String a;
+        public final ObfPromoted j;
+
+        public ObfTrendPayload(String a, ObfPromoted j) {
+            this.a = a;
+            this.j = j;
+        }
+    }
+
+    public static final class ObfTrendWrapper implements ObfItem {
+        public final ObfTrendPayload a;
+        public final String c;
+
+        public ObfTrendWrapper(ObfTrendPayload a, String c) {
+            this.a = a;
+            this.c = c;
+        }
+
+        @Override
+        public String a() {
+            return c;
+        }
+
+        @Override
+        public long p() {
+            return 3L;
+        }
+
+        @Override
+        public Object s() {
+            return null;
+        }
+    }
+
+    public static final class FakeObfAdHelper {
+        public static boolean isAd(ObfItem item) {
+            return item instanceof ObfPost && ((ObfPost) item).e != null;
         }
     }
 }

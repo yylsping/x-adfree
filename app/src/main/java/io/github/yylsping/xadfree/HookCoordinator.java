@@ -145,7 +145,6 @@ class HookCoordinator implements UrtEmitHooks.Listener, RuntimeWitness.Listener,
         this.emitHooks = new UrtEmitHooks(framework, log, detector, filter, this);
         this.uiComposeHooks = new UiComposeHooks(framework, log, detector, filter);
         this.worker = createWorker();
-        filter.setLog(log);
     }
 
     /**
@@ -301,7 +300,10 @@ class HookCoordinator implements UrtEmitHooks.Listener, RuntimeWitness.Listener,
         }
         log.info("cache hit=true targets=" + cached.size());
         injectModelTargets(cached, true);
-        int uiHooked = uiComposeHooks.installFromTargets(cached, loader);
+        int uiHooked = uiComposeHooks.installFromTargets(cached, loader, invalidKey -> {
+            log.info("cache target=" + invalidKey + " invalid=true action=dropTarget");
+            cache.removeTarget(identity, invalidKey);
+        });
         if (uiHooked > 0) {
             log.info("hook target=ui_compose installed=" + uiHooked + " cacheHit=true");
         }

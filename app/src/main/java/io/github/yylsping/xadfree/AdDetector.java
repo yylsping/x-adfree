@@ -152,9 +152,22 @@ final class AdDetector {
         return promotedMetadataType;
     }
 
-    /** True when any instance field of {@code obj} holds a non-null promoted-metadata value. */
+    /** True when {@code obj} exposes non-null promoted metadata via getter or field. */
     boolean hasPromotedMetadata(Object obj) {
-        return InspectionPlan.readPromotedField(obj, promotedMetadataType) != null;
+        if (obj == null) {
+            return false;
+        }
+        InspectionPlan plan = planFor(obj.getClass());
+        try {
+            if (invoke(plan.promotedMetadata, obj) != null) {
+                return true;
+            }
+            if (invoke(plan.promotedByType, obj) != null) {
+                return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return plan.readPromotedField(obj) != null;
     }
 
     /** Configures module container & item types for nested timeline module inspection. */
@@ -235,6 +248,12 @@ final class AdDetector {
             if (best == null) {
                 return null;
             }
+            Class<?>[] params = best.getParameterTypes();
+            Object[] componentArgs = readDataClassComponents(module, params, keptItems);
+            if (componentArgs != null) {
+                best.setAccessible(true);
+                return best.newInstance(componentArgs);
+            }
             java.util.List<java.lang.reflect.Field> instanceFields = new java.util.ArrayList<>();
             for (java.lang.reflect.Field field : type.getDeclaredFields()) {
                 if (!java.lang.reflect.Modifier.isStatic(field.getModifiers())) {
@@ -242,7 +261,6 @@ final class AdDetector {
                     instanceFields.add(field);
                 }
             }
-            Class<?>[] params = best.getParameterTypes();
             if (instanceFields.size() < params.length) {
                 return null;
             }
@@ -257,6 +275,33 @@ final class AdDetector {
             }
             best.setAccessible(true);
             return best.newInstance(args);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Object[] readDataClassComponents(Object instance,
+                                                    Class<?>[] params,
+                                                    java.util.List<?> keptItems) {
+        try {
+            Class<?> type = instance.getClass();
+            Object[] args = new Object[params.length];
+            args[0] = new java.util.ArrayList<>(keptItems);
+            // Verify component1() exists and returns a List so we know the
+            // Kotlin data-class component order matches this constructor.
+            Method comp1 = type.getMethod("component1");
+            if (!java.util.List.class.isAssignableFrom(comp1.getReturnType())) {
+                return null;
+            }
+            for (int index = 1; index < params.length; index++) {
+                Method comp = type.getMethod("component" + (index + 1));
+                if (!params[index].isAssignableFrom(comp.getReturnType())) {
+                    return null;
+                }
+                comp.setAccessible(true);
+                args[index] = comp.invoke(instance);
+            }
+            return args;
         } catch (Throwable ignored) {
             return null;
         }
@@ -278,7 +323,20 @@ final class AdDetector {
     }
 
     DetectionResult detect(Object entry) {
-        DetectionResult result = inspect(entry, 0, null);
+        DetectionResult result = inspect(entry, 0, null, true);
+        if (result.verdict == Verdict.AD) {
+            adCount.incrementAndGet();
+        }
+        return result;
+    }
+
+    /**
+     * Evaluates an entry's own ad signals without traversing nested module
+     * items. Used by {@link UrtListFilter} so a module carrying outer ad
+     * metadata is dropped whole without collapsing mixed organic/ad threads.
+     */
+    DetectionResult detectOwn(Object entry) {
+        DetectionResult result = inspect(entry, 0, null, false);
         if (result.verdict == Verdict.AD) {
             adCount.incrementAndGet();
         }
@@ -330,8 +388,41 @@ final class AdDetector {
         return model != null && model.isAssignableFrom(type);
     }
 
+    /**
+     * Shared URT-entry shape check for runtime witnesses: accepts objects
+     * implementing the model interface, exposing a String entryId (semantic or
+     * shape-discovered), or carrying the resolved promoted-metadata type.
+     */
+    boolean isShapedEntry(Object element) {
+        if (element == null) {
+            return false;
+        }
+        Class<?> type = element.getClass();
+        if (looksLikeModelType(type)) {
+            return true;
+        }
+        InspectionPlan plan = planOf(type);
+        if (plan == null) {
+            return false;
+        }
+        if (plan.entryId != null
+                && plan.entryId.getDeclaringClass().isInstance(element)) {
+            try {
+                if (plan.entryId.invoke(element) instanceof String) {
+                    return true;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (entryIdOf(element) instanceof String) {
+            return true;
+        }
+        return plan.promotedByType != null || plan.readPromotedField(element) != null;
+    }
+
     private DetectionResult inspect(Object entry, int depth,
-                                    IdentityHashMap<Object, Boolean> ancestors) {
+                                    IdentityHashMap<Object, Boolean> ancestors,
+                                    boolean includeModuleItems) {
         if (entry == null || depth > MAX_NESTING_DEPTH) {
             return new DetectionResult(Verdict.NOT_AD, 0, "nullOrTooDeep");
         }
@@ -352,7 +443,7 @@ final class AdDetector {
                 source = "promotedByType";
             }
             if (promoted == null) {
-                promoted = InspectionPlan.readPromotedField(entry, promotedMetadataType);
+                promoted = plan.readPromotedField(entry);
                 source = "promotedField";
             }
             if (promoted != null) {
@@ -364,11 +455,10 @@ final class AdDetector {
             reportOnce(entry.getClass(), error);
         }
 
-        // Strong: nested event summary / trend promoted metadata.
+        // Strong: nested event summary / trend / 1-hop payload promoted metadata.
         try {
             Object eventSummary = invoke(plan.eventSummary, entry);
-            if (eventSummary != null && invoke(
-                    planFor(eventSummary.getClass()).promotedMetadata, eventSummary) != null) {
+            if (eventSummary != null && hasPromotedMetadata(eventSummary)) {
                 independentScore += 45;
                 evidence.append("|eventSummaryPromoted");
             }
@@ -378,8 +468,7 @@ final class AdDetector {
         }
         try {
             Object trend = invoke(plan.timelineTrend, entry);
-            if (trend != null && invoke(
-                    planFor(trend.getClass()).promotedMetadata, trend) != null) {
+            if (trend != null && hasPromotedMetadata(trend)) {
                 independentScore += 45;
                 evidence.append("|timelineTrendPromoted");
             }
@@ -387,50 +476,68 @@ final class AdDetector {
             reflectionFailed = true;
             reportOnce(entry.getClass(), error);
         }
+        if (plan.nestedPromotedCarriers.length > 0 && independentScore < AD_THRESHOLD) {
+            try {
+                for (java.lang.reflect.Field carrierField : plan.nestedPromotedCarriers) {
+                    Object carrier = carrierField.get(entry);
+                    if (carrier != null && hasPromotedMetadata(carrier)) {
+                        independentScore += 45;
+                        evidence.append("|nestedPromotedField");
+                        break;
+                    }
+                }
+            } catch (Throwable error) {
+                reflectionFailed = true;
+                reportOnce(entry.getClass(), error);
+            }
+        }
 
         // Strong: promoted item nested inside a module (obfuscated or named).
-        try {
-            Object items = invoke(plan.items, entry);
-            if (items == null) {
-                items = invoke(plan.itemsByType, entry);
-            }
-            if (items == null && plan.itemsField != null) {
-                items = plan.itemsField.get(entry);
-            }
-            if (items instanceof Iterable<?>) {
-                IdentityHashMap<Object, Boolean> visited = ancestors;
-                if (visited == null) {
-                    visited = new IdentityHashMap<>();
+        if (includeModuleItems) {
+            try {
+                Object items = invoke(plan.items, entry);
+                if (items == null) {
+                    items = invoke(plan.itemsByType, entry);
                 }
-                if (visited.put(entry, PRESENT) != null) {
-                    return new DetectionResult(Verdict.NOT_AD, 0, "cycleGuard");
+                if (items == null && plan.itemsField != null) {
+                    items = plan.itemsField.get(entry);
                 }
-                try {
-                    for (Object moduleItem : (Iterable<?>) items) {
-                        if (moduleItem == null) {
-                            continue;
-                        }
-                        InspectionPlan itemPlan = planFor(moduleItem.getClass());
-                        Object nested = invoke(itemPlan.item, moduleItem);
-                        if (nested == null && itemPlan.itemField != null) {
-                            nested = itemPlan.itemField.get(moduleItem);
-                        }
-                        if (nested != null) {
-                            DetectionResult nestedResult = inspect(nested, depth + 1, visited);
-                            if (nestedResult.verdict == Verdict.AD) {
-                                independentScore += 45;
-                                evidence.append("|moduleItemPromoted");
-                                break;
+                if (items instanceof Iterable<?>) {
+                    IdentityHashMap<Object, Boolean> visited = ancestors;
+                    if (visited == null) {
+                        visited = new IdentityHashMap<>();
+                    }
+                    if (visited.put(entry, PRESENT) != null) {
+                        return new DetectionResult(Verdict.NOT_AD, 0, "cycleGuard");
+                    }
+                    try {
+                        for (Object moduleItem : (Iterable<?>) items) {
+                            if (moduleItem == null) {
+                                continue;
+                            }
+                            InspectionPlan itemPlan = planFor(moduleItem.getClass());
+                            Object nested = invoke(itemPlan.item, moduleItem);
+                            if (nested == null && itemPlan.itemField != null) {
+                                nested = itemPlan.itemField.get(moduleItem);
+                            }
+                            if (nested != null) {
+                                DetectionResult nestedResult = inspect(
+                                        nested, depth + 1, visited, true);
+                                if (nestedResult.verdict == Verdict.AD) {
+                                    independentScore += 45;
+                                    evidence.append("|moduleItemPromoted");
+                                    break;
+                                }
                             }
                         }
+                    } finally {
+                        visited.remove(entry);
                     }
-                } finally {
-                    visited.remove(entry);
                 }
+            } catch (Throwable error) {
+                reflectionFailed = true;
+                reportOnce(entry.getClass(), error);
             }
-        } catch (Throwable error) {
-            reflectionFailed = true;
-            reportOnce(entry.getClass(), error);
         }
 
         // Weak bonus only: promoted-flavored type name. Never decisive alone.
@@ -631,6 +738,8 @@ final class AdDetector {
         final Method itemsByType;
         final java.lang.reflect.Field itemsField;
         final java.lang.reflect.Field itemField;
+        final java.lang.reflect.Field[] promotedFields;
+        final java.lang.reflect.Field[] nestedPromotedCarriers;
         final boolean promotedTypeName;
         final boolean hasAccessor;
 
@@ -662,13 +771,23 @@ final class AdDetector {
             itemField = (item == null && modelInterface != null
                     && (moduleItemClass == null || moduleItemClass.isAssignableFrom(type)))
                     ? findFieldOfType(type, modelInterface) : null;
+            promotedFields = findPromotedFields(type, promotedType);
+            nestedPromotedCarriers = (eventSummary == null && timelineTrend == null)
+                    ? findNestedPromotedCarriers(type, promotedType)
+                    : new java.lang.reflect.Field[0];
             String className = type.getName().toLowerCase(Locale.ROOT);
             promotedTypeName = className.contains("rtbimagead")
                     || className.contains("promotedcontent");
+            boolean implementsModelShape = (modelInterface != null
+                    && modelInterface.isAssignableFrom(type))
+                    || (shapeEntryId != null
+                    && shapeEntryId.getDeclaringClass().isAssignableFrom(type));
             hasAccessor = promotedMetadata != null || eventSummary != null
                     || timelineTrend != null || items != null || item != null
                     || entryId != null || promotedByType != null
-                    || itemsByType != null || itemsField != null || itemField != null;
+                    || itemsByType != null || itemsField != null || itemField != null
+                    || promotedFields.length > 0 || nestedPromotedCarriers.length > 0
+                    || implementsModelShape;
         }
 
         private static Method findUniqueListNoArg(Class<?> type) {
@@ -719,20 +838,16 @@ final class AdDetector {
         }
 
         /**
-         * Reads the promoted-metadata field directly. Kotlin data classes
-         * expose their properties as public final fields, so the field is
-         * reachable even when no accessor of that type is declared.
+         * Reads the pre-indexed promoted-metadata field(s) directly. Kotlin data
+         * classes expose their properties as public final fields, so the field is
+         * reachable without per-invocation {@code getDeclaredFields()} scans.
          */
-        static Object readPromotedField(Object entry, Class<?> promotedType) {
-            if (entry == null || promotedType == null) {
+        Object readPromotedField(Object entry) {
+            if (entry == null || promotedFields.length == 0) {
                 return null;
             }
-            for (java.lang.reflect.Field field : entry.getClass().getDeclaredFields()) {
-                if (!promotedType.isAssignableFrom(field.getType())) {
-                    continue;
-                }
+            for (java.lang.reflect.Field field : promotedFields) {
                 try {
-                    field.setAccessible(true);
                     Object value = field.get(entry);
                     if (value != null) {
                         return value;
@@ -742,6 +857,66 @@ final class AdDetector {
                 }
             }
             return null;
+        }
+
+        private static java.lang.reflect.Field[] findPromotedFields(Class<?> type,
+                                                                    Class<?> promotedType) {
+            if (type == null || promotedType == null) {
+                return new java.lang.reflect.Field[0];
+            }
+            java.util.ArrayList<java.lang.reflect.Field> matches = new java.util.ArrayList<>(1);
+            for (java.lang.reflect.Field field : type.getDeclaredFields()) {
+                if (java.lang.reflect.Modifier.isStatic(field.getModifiers())
+                        || !promotedType.isAssignableFrom(field.getType())) {
+                    continue;
+                }
+                try {
+                    field.setAccessible(true);
+                    matches.add(field);
+                } catch (Throwable ignored) {
+                }
+            }
+            return matches.toArray(new java.lang.reflect.Field[0]);
+        }
+
+        /**
+         * Finds 1-hop value fields (such as obfuscated {@code EventSummary} or
+         * {@code TimelineTrend} inside a timeline item) whose declared type
+         * directly carries {@code promotedType}.
+         */
+        private static java.lang.reflect.Field[] findNestedPromotedCarriers(Class<?> type,
+                                                                            Class<?> promotedType) {
+            if (type == null || promotedType == null) {
+                return new java.lang.reflect.Field[0];
+            }
+            java.util.ArrayList<java.lang.reflect.Field> carriers = new java.util.ArrayList<>(1);
+            for (java.lang.reflect.Field field : type.getDeclaredFields()) {
+                if (java.lang.reflect.Modifier.isStatic(field.getModifiers())) {
+                    continue;
+                }
+                Class<?> ft = field.getType();
+                if (ft.isPrimitive() || ft.isArray() || ft.isInterface() || ft.isEnum()
+                        || promotedType.isAssignableFrom(ft)
+                        || Iterable.class.isAssignableFrom(ft)
+                        || java.util.Map.class.isAssignableFrom(ft)) {
+                    continue;
+                }
+                String name = ft.getName();
+                if (name.startsWith("java.") || name.startsWith("kotlin.")
+                        || name.startsWith("android.") || name.startsWith("androidx.")) {
+                    continue;
+                }
+                if (findPromotedFields(ft, promotedType).length > 0
+                        || findNoArgReturning(ft, promotedType) != null
+                        || findPublicNoArg(ft, "getPromotedMetadata") != null) {
+                    try {
+                        field.setAccessible(true);
+                        carriers.add(field);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            return carriers.toArray(new java.lang.reflect.Field[0]);
         }
 
         static Method findPublicNoArg(Class<?> type, String name) {

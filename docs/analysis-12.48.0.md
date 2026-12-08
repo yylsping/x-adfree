@@ -83,7 +83,11 @@ public interface p0 {
 | `k0` | `UrtTimelineCursor` |
 | `l1` | `UrtTimelinePost` |
 | `d2` | `UrtTimelineUser` |
-| `r1` | `UrtTimelineTrend` |
+| `r1` | `UrtTimelineRtbImageAd` |
+| `a2` | `UrtTimelineTrend` |
+| `n0` | `UrtTimelineEventSummary` |
+| `b1` | `UrtTimelineModule` |
+| `e1` | `UrtTimelineModuleItem` |
 
 `l1.toString()`:
 ```
@@ -123,8 +127,9 @@ public final class ff {
 `TimelinePromotedMetadata` 字符串全 dex 命中 387 处（Kotlin 元数据 + toString 拼接），
 `promoted_metadata` 命中 335 处。
 
-携带 promotedMetadata 的条目：`l1`（字段 `e`，类型 `ff`）、`d2`（字段 `h`，类型 `ff`）、
-`r1`（`toString()` 含 `promotedMetadata=`）。
+携带 promotedMetadata 的条目：直接字段 `l1`（字段 `e`，类型 `ff`）、`d2`（字段 `h`，类型 `ff`）、
+`r1`（字段 `j`，类型 `ff`）；嵌套一层载荷字段 `a2`（`TimelineTrend` `tf.j`，类型 `ff`）、
+`n0`（`EventSummary` `p2.i`，类型 `ff`）。
 
 ## 三、2.0.2 失效链路
 

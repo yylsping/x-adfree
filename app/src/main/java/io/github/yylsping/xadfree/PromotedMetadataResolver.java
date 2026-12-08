@@ -94,6 +94,7 @@ final class PromotedMetadataResolver {
                     .matcher(ClassMatcher.create().usingStrings(marker)));
             ClassData best = null;
             int bestFields = -1;
+            boolean tiedBest = false;
             for (ClassData data : raw) {
                 try {
                     if ((data.getModifiers() & ACC_INTERFACE) != 0) {
@@ -103,14 +104,18 @@ final class PromotedMetadataResolver {
                     if (fields > bestFields) {
                         bestFields = fields;
                         best = data;
+                        tiedBest = false;
+                    } else if (fields == bestFields) {
+                        tiedBest = true;
                     }
                 } catch (Throwable ignored) {
                     // Unreadable candidate: skip.
                 }
             }
-            if (best == null) {
+            if (best == null || tiedBest) {
                 log.info("resolver target=" + targetKey + " entry=toStringMarker"
-                        + " hits=" + raw.size() + " rejected=noCandidate");
+                        + " hits=" + raw.size()
+                        + " rejected=" + (best == null ? "noCandidate" : "ambiguous"));
                 return null;
             }
             log.info("resolver target=" + targetKey + " entry=toStringMarker"

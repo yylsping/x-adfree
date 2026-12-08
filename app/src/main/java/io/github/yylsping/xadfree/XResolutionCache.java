@@ -24,7 +24,8 @@ import java.util.Map;
  * of the current identity — never the whole store.
  */
 final class XResolutionCache {
-    static final int SCHEMA_VERSION = 3;
+    /** Bumped over v1 so pre-12.48 caches re-populate promoted/module/UI targets. */
+    static final int SCHEMA_VERSION = 2;
     static final int MAX_ENTRIES = 5;
     static final int MAX_TOTAL_BYTES = 256 * 1024;
     private static final String FILE_NAME = "xadfree_resolver_cache_v1.json";
