@@ -125,17 +125,63 @@ public final class CandidateScoringTest {
     @Test
     public void discoveryStopsOnlyOnUnambiguousLeader() {
         List<CandidateScoring.ScoredCandidate> clearLeader = Arrays.asList(
-                new CandidateScoring.ScoredCandidate("LA;", "LA;->a()", 95, "x"),
+                new CandidateScoring.ScoredCandidate("LA;", "LA;->a()", 95,
+                        "strings:both|adRemovalSemantics"),
                 new CandidateScoring.ScoredCandidate("LB;", "LB;->b()", 40, "y"));
         List<CandidateScoring.ScoredCandidate> ambiguous = Arrays.asList(
-                new CandidateScoring.ScoredCandidate("LA;", "LA;->a()", 95, "x"),
-                new CandidateScoring.ScoredCandidate("LB;", "LB;->b()", 90, "y"));
+                new CandidateScoring.ScoredCandidate("LA;", "LA;->a()", 95,
+                        "strings:both|adRemovalSemantics"),
+                new CandidateScoring.ScoredCandidate("LB;", "LB;->b()", 90,
+                        "strings:both|adRemovalSemantics"));
         List<CandidateScoring.ScoredCandidate> weak = Collections.singletonList(
-                new CandidateScoring.ScoredCandidate("LA;", "LA;->a()", 55, "x"));
+                new CandidateScoring.ScoredCandidate("LA;", "LA;->a()", 55,
+                        "strings:both|adRemovalSemantics"));
 
         assertTrue(CandidateScoring.discoveryCanStop(clearLeader));
         assertFalse(CandidateScoring.discoveryCanStop(ambiguous));
         assertFalse(CandidateScoring.discoveryCanStop(weak));
         assertFalse(CandidateScoring.discoveryCanStop(Collections.<CandidateScoring.ScoredCandidate>emptyList()));
+    }
+
+    /**
+     * A high-scoring candidate without ad-removal semantics must not stop
+     * discovery: X has copied the business log strings into sibling
+     * repositories, and such a method can outscore the real emit on strings
+     * alone while lacking the removal logic.
+     */
+    @Test
+    public void discoveryKeepsRunningWhenLeaderLacksAdRemovalSemantics() {
+        List<CandidateScoring.ScoredCandidate> stringOnlyLeader = Arrays.asList(
+                new CandidateScoring.ScoredCandidate("LA;", "LA;->a()", 95,
+                        "strings:both|spacingLogic"),
+                new CandidateScoring.ScoredCandidate("LB;", "LB;->b()", 40, "y"));
+
+        assertFalse(CandidateScoring.discoveryCanStop(stringOnlyLeader));
+    }
+
+    /** The semantic feature needs both the removal reasons and the metrics. */
+    @Test
+    public void adRemovalSemanticsNeedsReasonsAndMetrics() {
+        Set<String> full = new HashSet<>(Arrays.asList(
+                CandidateScoring.STRING_SPACING,
+                CandidateScoring.STRING_BRAND_SAFETY,
+                CandidateScoring.STRING_LOGICAL_DUPLICATE,
+                CandidateScoring.STRING_SPACING_METRIC,
+                CandidateScoring.STRING_LOGICAL_DUPLICATE_METRIC));
+        Set<String> reasonsOnly = new HashSet<>(Arrays.asList(
+                CandidateScoring.STRING_SPACING,
+                CandidateScoring.STRING_BRAND_SAFETY,
+                CandidateScoring.STRING_LOGICAL_DUPLICATE));
+
+        CandidateScoring.Report withBoth = CandidateScoring.scoreReport(
+                new CandidateScoring.CandidateFeatures(full, "emit", true, false,
+                        XTargetVerifier.TriState.YES, true));
+        CandidateScoring.Report withReasons = CandidateScoring.scoreReport(
+                new CandidateScoring.CandidateFeatures(reasonsOnly, "emit", true, false,
+                        XTargetVerifier.TriState.YES, true));
+
+        assertTrue(withBoth.evidence.contains("adRemovalSemantics"));
+        assertFalse(withReasons.evidence.contains("adRemovalSemantics"));
+        assertTrue(withBoth.score > withReasons.score);
     }
 }

@@ -47,8 +47,6 @@ final class UrtEmitResolver {
      * under this name. Compatibility fallback only.
      */
     static final String LEGACY_EMIT_CLASS_12_3_1 = "com.x.repositories.urt.j$a";
-    static final String MODEL_INTERFACE_NAME = "com.x.models.timelines.items.UrtTimelineItem";
-    static final String PROMOTED_METADATA_NAME = "com.x.models.TimelinePromotedMetadata";
     /** Structural discovery corridor: business package name, not a hook. */
     static final String STRUCTURAL_SEARCH_PACKAGE = "com.x.repositories";
 
@@ -119,47 +117,19 @@ final class UrtEmitResolver {
     }
 
     /**
-     * The unobfuscated polymorphic model interface. Name-exact because these
-     * are semantic public model names (kotlinx.serialization registry), not
-     * R8 artifacts; shape is still re-verified before use.
+     * Resolves the app's own static {@code isAd(modelInterface) -> boolean}
+     * predicate, declared next to a {@code (modelInterface) -> promotedType}
+     * companion. Both types are passed in so obfuscated and unobfuscated model
+     * layers use the exact same structural query.
      */
-    ResolvedTarget resolveModelInterface() {
-        try {
-            Class<?> type = Class.forName(MODEL_INTERFACE_NAME, false, loader);
-            ResolvedTarget target = new ResolvedTarget(
-                    XTargetResolver.KEY_MODEL_URT_ITEM,
-                    XTargetResolver.TIER_SEMANTIC_NAME,
-                    DescriptorUtils.classDescriptorOf(type), "",
-                    0, false);
-            String rejected = XTargetVerifier.rejectModelInterface(target, loader);
-            if (rejected != null) {
-                log.info("resolver target=model.urtItemInterface path=semantic_name"
-                        + " rejected=" + rejected);
-                return null;
-            }
-            log.info("resolver target=model.urtItemInterface tier=semantic_name"
-                    + " descriptor=" + target.classDescriptor);
-            return target;
-        } catch (Throwable throwable) {
-            log.info("resolver target=model.urtItemInterface path=semantic_name"
-                    + " unavailable reason=" + throwable);
-            return null;
-        }
-    }
-
-    /**
-     * The app's own static isAd(UrtTimelineItem) predicate, located purely by
-     * structural fingerprint: static, (modelInterface) -> boolean, declared
-     * next to a (modelInterface) -> TimelinePromotedMetadata companion.
-     */
-    ResolvedTarget resolveAdHelper(Class<?> modelInterface) {
-        if (modelInterface == null) {
+    ResolvedTarget resolveAdHelper(Class<?> modelInterface, Class<?> promotedType) {
+        if (modelInterface == null || promotedType == null) {
             return null;
         }
         try {
             MethodDataList raw = bridge.findMethod(FindMethod.create()
                     .matcher(MethodMatcher.create()
-                            .paramTypes(MODEL_INTERFACE_NAME)
+                            .paramTypes(modelInterface.getName())
                             .returnType("boolean")));
             List<MethodData> candidates = new ArrayList<>();
             for (MethodData method : raw) {
@@ -167,7 +137,8 @@ final class UrtEmitResolver {
                     Method instance = method.getMethodInstance(loader);
                     if (instance != null
                             && Modifier.isStatic(instance.getModifiers())
-                            && hasPromotedMetadataCompanion(instance.getDeclaringClass())) {
+                            && hasPromotedMetadataCompanion(instance.getDeclaringClass(),
+                                    modelInterface, promotedType)) {
                         candidates.add(method);
                     }
                 } catch (Throwable ignored) {
@@ -201,10 +172,12 @@ final class UrtEmitResolver {
     }
 
     /** Same declaring class also exposes (UrtTimelineItem) -> TimelinePromotedMetadata. */
-    private boolean hasPromotedMetadataCompanion(Class<?> declaring) {
+    private boolean hasPromotedMetadataCompanion(Class<?> declaring,
+                                                 Class<?> model, Class<?> promoted) {
+        if (model == null || promoted == null) {
+            return false;
+        }
         try {
-            Class<?> promoted = Class.forName(PROMOTED_METADATA_NAME, false, loader);
-            Class<?> model = Class.forName(MODEL_INTERFACE_NAME, false, loader);
             for (Method candidate : declaring.getDeclaredMethods()) {
                 if (Modifier.isStatic(candidate.getModifiers())
                         && candidate.getReturnType() == promoted

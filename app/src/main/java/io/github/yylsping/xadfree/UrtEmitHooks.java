@@ -125,7 +125,10 @@ final class UrtEmitHooks {
                              HookFramework.HookInvocation invocation) {
         Object argument = invocation.getArg(0);
         if (!(argument instanceof List<?>)) {
-            witness.failure("argNotList");
+            // A FlowCollector emit also carries non-list payloads (completion
+            // signals and single values). Those say nothing about whether the
+            // hook is on the right method, so they must not disarm it.
+            witness.nonListSeen();
             return invocation.proceed();
         }
         List<?> incoming = (List<?>) argument;
@@ -138,7 +141,9 @@ final class UrtEmitHooks {
         try {
             List<?> filtered = filter.filter(incoming);
             if (filtered != incoming) {
-                long removed = incoming.size() - filtered.size();
+                // Rebuilding a mixed module removes nested ad items in place
+                // without shrinking top-level size; count at least 1 removal.
+                long removed = Math.max(1L, incoming.size() - filtered.size());
                 calls.incrementAndGet();
                 removals.addAndGet(removed);
                 logRemoval(descriptor, incoming.size(), removed);
@@ -189,10 +194,19 @@ final class UrtEmitHooks {
      * still passes content through untouched.
      */
     private final class WitnessState {
+        /** Wrapper-only calls tolerated before counting real failures. */
+        private static final int UNSHAPED_GRACE = 8;
+        /** Non-list payloads tolerated before the hook is considered wrong. */
+        private static final int NON_LIST_LIMIT = 64;
+
         private final String descriptor;
         private int failures;
         private boolean passed;
         private boolean dead;
+        /** Wrapper-only invocations seen before any entry-shaped batch. */
+        private int unshapedSeen;
+        /** Non-list payloads seen on the emit. */
+        private int nonListCount;
 
         WitnessState(String descriptor) {
             this.descriptor = descriptor;
@@ -240,11 +254,17 @@ final class UrtEmitHooks {
                     notifyPassed = true;
                     allowFiltering = true;
                 } else if (decision == WitnessLogic.Decision.STRIKE) {
-                    failures++;
-                    failuresForLog = failures;
-                    if (WitnessLogic.limitReached(failures)) {
-                        dead = true;
-                        failReason = "shapeMismatchLimit";
+                    // The repository emits wrapper-only lists before the first
+                    // real timeline batch. Give those calls a grace window so
+                    // a correct hook is not disarmed before any entry flows.
+                    unshapedSeen++;
+                    if (unshapedSeen > UNSHAPED_GRACE) {
+                        failures++;
+                        failuresForLog = failures;
+                        if (WitnessLogic.limitReached(failures)) {
+                            dead = true;
+                            failReason = "shapeMismatchLimit";
+                        }
                     }
                 }
             }
@@ -269,23 +289,28 @@ final class UrtEmitHooks {
             return allowFiltering;
         }
 
-        /** Exactly-once failure path: only the dead false→true transition fires. */
-        void failure(String reason) {
+        /**
+         * A non-list payload on the emit. A FlowCollector carries completion
+         * signals and single values too, so these are expected on a correctly
+         * hooked method and are tolerated; only a hook that never sees a list
+         * at all is wrong.
+         */
+        void nonListSeen() {
             boolean failNow = false;
             synchronized (this) {
-                if (dead) {
+                if (dead || passed) {
                     return;
                 }
-                failures++;
-                if (WitnessLogic.limitReached(failures)) {
+                nonListCount++;
+                if (nonListCount > NON_LIST_LIMIT) {
                     dead = true;
                     failNow = true;
                 }
             }
             if (failNow) {
                 log.info("witness target=urt_emit state=failed descriptor=" + descriptor
-                        + " reason=" + reason + " action=unhook");
-                unhookByWitness(descriptor, reason);
+                        + " reason=argNotList action=unhook");
+                unhookByWitness(descriptor, "argNotList");
             }
         }
 
@@ -301,20 +326,8 @@ final class UrtEmitHooks {
             int limit = WitnessLogic.ProbeEvidence.sampleCap(incoming.size());
             for (int index = 0; index < limit; index++) {
                 Object element = incoming.get(index);
-                if (element == null) {
-                    continue;
-                }
-                if (detector.looksLikeModelType(element.getClass())) {
+                if (detector.isShapedEntry(element)) {
                     return element;
-                }
-                AdDetector.InspectionPlan plan = detector.planOf(element.getClass());
-                if (plan != null && plan.entryId != null) {
-                    try {
-                        if (plan.entryId.invoke(element) instanceof String) {
-                            return element;
-                        }
-                    } catch (Throwable ignored) {
-                    }
                 }
             }
             return null;

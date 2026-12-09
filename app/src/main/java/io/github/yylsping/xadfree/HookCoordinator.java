@@ -101,6 +101,7 @@ class HookCoordinator implements UrtEmitHooks.Listener, RuntimeWitness.Listener,
     private final AdDetector detector = new AdDetector(this::reportInspectionErrorOnce, this);
     private final UrtListFilter filter = new UrtListFilter(detector);
     private final UrtEmitHooks emitHooks;
+    private final UiComposeHooks uiComposeHooks;
     /**
      * Serial event lane. corePoolSize 0 + maximumPoolSize 1 keeps every
      * coordinator event strictly serial while letting the worker thread die
@@ -142,6 +143,7 @@ class HookCoordinator implements UrtEmitHooks.Listener, RuntimeWitness.Listener,
         this.moduleInfoSupplier = moduleInfoSupplier;
         this.components = components;
         this.emitHooks = new UrtEmitHooks(framework, log, detector, filter, this);
+        this.uiComposeHooks = new UiComposeHooks(framework, log, detector, filter);
         this.worker = createWorker();
     }
 
@@ -298,6 +300,13 @@ class HookCoordinator implements UrtEmitHooks.Listener, RuntimeWitness.Listener,
         }
         log.info("cache hit=true targets=" + cached.size());
         injectModelTargets(cached, true);
+        int uiHooked = uiComposeHooks.installFromTargets(cached, loader, invalidKey -> {
+            log.info("cache target=" + invalidKey + " invalid=true action=dropTarget");
+            cache.removeTarget(identity, invalidKey);
+        });
+        if (uiHooked > 0) {
+            log.info("hook target=ui_compose installed=" + uiHooked + " cacheHit=true");
+        }
 
         boolean anyHooked = false;
         for (ResolvedTarget target : new ArrayList<>(cached.values())) {
@@ -339,20 +348,80 @@ class HookCoordinator implements UrtEmitHooks.Listener, RuntimeWitness.Listener,
 
             // Optional model targets first: they strengthen witness checks.
             Map<String, ResolvedTarget> resolvedModels = new LinkedHashMap<>();
-            ResolvedTarget modelInterface = resolver.resolveModelInterface();
-            if (modelInterface != null) {
-                resolvedModels.put(modelInterface.key, modelInterface);
+
+            // Structural fingerprint first, semantic name as its fast path:
+            // an obfuscated model layer has no semantic name to load.
+            ModelInterfaceResolver modelResolver = new ModelInterfaceResolver(
+                    bridge, loader, log);
+            Class<?> modelClass = modelResolver.resolve();
+            if (modelClass != null) {
+                ResolvedTarget modelInterface = new ResolvedTarget(
+                        XTargetResolver.KEY_MODEL_URT_ITEM,
+                        XTargetResolver.TIER_STRONG,
+                        DescriptorUtils.classDescriptorOf(modelClass), "",
+                        0, false);
+                String rejected = XTargetVerifier.rejectModelInterface(
+                        modelInterface, loader);
+                if (rejected == null) {
+                    resolvedModels.put(modelInterface.key, modelInterface);
+                    log.info("resolver target=model.urtItemInterface accepted"
+                            + " accessors=" + ModelInterfaceResolver
+                                    .accessorsOf(modelClass).describe());
+                } else {
+                    log.info("resolver target=model.urtItemInterface rejected="
+                            + rejected);
+                }
             }
-            Class<?> modelClass = null;
-            try {
-                modelClass = Class.forName(UrtEmitResolver.MODEL_INTERFACE_NAME, false, loader);
-            } catch (Throwable ignored) {
+
+            // Promoted-metadata value type: lets the detector recognise ad
+            // carriers by field type when accessor names are obfuscated.
+            PromotedMetadataResolver promotedResolver = new PromotedMetadataResolver(
+                    bridge, loader, log);
+            Class<?> promotedType = promotedResolver.resolve();
+            if (promotedType != null) {
+                detector.setPromotedMetadataType(promotedType);
+                resolvedModels.put(XTargetResolver.KEY_MODEL_PROMOTED,
+                        new ResolvedTarget(XTargetResolver.KEY_MODEL_PROMOTED,
+                                XTargetResolver.TIER_STRONG,
+                                DescriptorUtils.classDescriptorOf(promotedType), "",
+                                0, false));
             }
-            ResolvedTarget adHelper = resolver.resolveAdHelper(modelClass);
+
+            ResolvedTarget adHelper = resolver.resolveAdHelper(modelClass, promotedType);
             if (adHelper != null) {
                 resolvedModels.put(adHelper.key, adHelper);
             }
+
+            // Timeline module container & item wrapper types for nested threads.
+            TimelineModuleResolver moduleResolver = new TimelineModuleResolver(
+                    bridge, loader, log);
+            Class<?> moduleType = moduleResolver.resolveModule();
+            if (moduleType != null) {
+                resolvedModels.put(XTargetResolver.KEY_MODEL_MODULE,
+                        new ResolvedTarget(XTargetResolver.KEY_MODEL_MODULE,
+                                XTargetResolver.TIER_STRONG,
+                                DescriptorUtils.classDescriptorOf(moduleType), "",
+                                0, false));
+            }
+            Class<?> moduleItemType = moduleResolver.resolveModuleItem();
+            if (moduleItemType != null) {
+                resolvedModels.put(XTargetResolver.KEY_MODEL_MODULE_ITEM,
+                        new ResolvedTarget(XTargetResolver.KEY_MODEL_MODULE_ITEM,
+                                XTargetResolver.TIER_STRONG,
+                                DescriptorUtils.classDescriptorOf(moduleItemType), "",
+                                0, false));
+            }
+
+            // Compose & PostDetail UI-layer targets.
+            Map<String, ResolvedTarget> uiTargets =
+                    new UiTargetResolver(bridge, loader, log).resolveAll();
+            resolvedModels.putAll(uiTargets);
+
             injectModelTargets(resolvedModels, false);
+            int uiHooked = uiComposeHooks.installFromTargets(uiTargets, loader);
+            if (uiHooked > 0) {
+                log.info("hook target=ui_compose installed=" + uiHooked + " cacheHit=false");
+            }
 
             List<CandidateScoring.ScoredCandidate> ranked = resolver.resolveEmitCandidates();
             if (ranked.isEmpty()) {
@@ -367,7 +436,8 @@ class HookCoordinator implements UrtEmitHooks.Listener, RuntimeWitness.Listener,
                     + " margin=" + margin + " ambiguous=" + ambiguous
                     + " candidateCount=" + ranked.size());
 
-            if (top.score >= CandidateScoring.ACCEPT_STATIC && !ambiguous) {
+            if (top.score >= CandidateScoring.ACCEPT_STATIC && !ambiguous
+                    && top.evidence.contains("adRemovalSemantics")) {
                 XTargetVerifier.Verification verification = XTargetVerifier.verifyUrtEmit(
                         candidateToTarget(top), loader, objectType, continuationType);
                 if (verification.verdict == XTargetVerifier.Verdict.INVALID) {
@@ -472,14 +542,41 @@ class HookCoordinator implements UrtEmitHooks.Listener, RuntimeWitness.Listener,
             }
         }
 
+        // The promoted-metadata type must be restored on the cache path too:
+        // without it every entry scores zero and no ad is ever recognised.
+        Class<?> promotedType = loadOptionalClassTarget(
+                targets.get(XTargetResolver.KEY_MODEL_PROMOTED), fromCache);
+        if (promotedType != null) {
+            detector.setPromotedMetadataType(promotedType);
+            log.info("detector promotedMetadataType injected="
+                    + DescriptorUtils.classDescriptorOf(promotedType)
+                    + " fromCache=" + fromCache);
+        }
+
+        // Module container & item wrapper types for nested module filtering.
+        Class<?> moduleClass = loadOptionalClassTarget(
+                targets.get(XTargetResolver.KEY_MODEL_MODULE), fromCache);
+        Class<?> moduleItemClass = loadOptionalClassTarget(
+                targets.get(XTargetResolver.KEY_MODEL_MODULE_ITEM), fromCache);
+        if (moduleClass != null || moduleItemClass != null) {
+            detector.setModuleTypes(moduleClass, moduleItemClass);
+            log.info("detector moduleTypes injected module="
+                    + (moduleClass == null ? "null" : moduleClass.getName())
+                    + " item=" + (moduleItemClass == null ? "null" : moduleItemClass.getName())
+                    + " fromCache=" + fromCache);
+        }
+
         ResolvedTarget adHelper = targets.get(XTargetResolver.KEY_MODEL_AD_HELPER);
         if (adHelper == null) {
             return;
         }
         Class<?> modelClass = null;
-        try {
-            modelClass = Class.forName(UrtEmitResolver.MODEL_INTERFACE_NAME, false, loader);
-        } catch (Throwable ignored) {
+        if (modelInterface != null) {
+            try {
+                modelClass = DescriptorUtils.classForName(
+                        modelInterface.classDescriptor, loader);
+            } catch (Throwable ignored) {
+            }
         }
         String rejected = XTargetVerifier.rejectAdHelper(adHelper, loader, modelClass);
         if (rejected != null) {
@@ -496,6 +593,22 @@ class HookCoordinator implements UrtEmitHooks.Listener, RuntimeWitness.Listener,
             log.info("detector appIsAd injected=true unverifiedWeight="
                     + AdDetector.APP_HELPER_WEIGHT_UNVERIFIED
                     + " descriptor=" + adHelper.methodDescriptor);
+        }
+    }
+
+    private Class<?> loadOptionalClassTarget(ResolvedTarget target, boolean fromCache) {
+        if (target == null) {
+            return null;
+        }
+        try {
+            return DescriptorUtils.classForName(target.classDescriptor, loader);
+        } catch (Throwable throwable) {
+            if (fromCache) {
+                log.info("cache target=" + target.key + " invalid=true reason="
+                        + throwable.getClass().getSimpleName());
+                cache.removeTarget(identity, target.key);
+            }
+            return null;
         }
     }
 

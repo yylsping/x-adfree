@@ -263,17 +263,7 @@ final class RuntimeWitness {
     }
 
     private boolean isShaped(Object element) {
-        if (detector.looksLikeModelType(element.getClass())) {
-            return true;
-        }
-        AdDetector.InspectionPlan plan = detector.planOf(element.getClass());
-        if (plan != null && plan.entryId != null) {
-            try {
-                return plan.entryId.invoke(element) instanceof String;
-            } catch (Throwable ignored) {
-            }
-        }
-        return false;
+        return detector.isShapedEntry(element);
     }
 
     private static final class Probe {

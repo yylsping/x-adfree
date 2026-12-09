@@ -34,6 +34,11 @@ final class CandidateScoring {
     static final String STRING_SPACING_METRIC = "minimum_spacing_ad_removal";
     static final String STRING_SPACING = "minimum_spacing";
     static final String STRING_BRAND_SAFETY = "brand_safety";
+    /** Metric keys written after filtering; present only in the real emit. */
+    static final String STRING_LOGICAL_DUPLICATE_METRIC =
+            "logical_duplicate_ad_removal";
+    /** Ad-removal reason read from the timeline model inside the emit body. */
+    static final String STRING_LOGICAL_DUPLICATE = "logical_duplicate";
 
     /** Strings that independently justify a discovery entry (P1-1). */
     static final String[] DISCOVERY_STRINGS = {
@@ -42,6 +47,7 @@ final class CandidateScoring {
             STRING_SPACING_METRIC,
             STRING_SPACING,
             STRING_BRAND_SAFETY,
+            STRING_LOGICAL_DUPLICATE_METRIC,
     };
 
     static final int ACCEPT_STATIC = 70;
@@ -84,6 +90,23 @@ final class CandidateScoring {
             score += 10;
             evidence.append("|spacingLogic");
         }
+        // The real timeline emit both reads the ad-removal reasons and writes
+        // the removal metrics. A method that only logs cannot satisfy this,
+        // so a copy of the log strings elsewhere cannot outscore the target.
+        boolean removalReasons = f.usingStrings.contains(STRING_SPACING)
+                && f.usingStrings.contains(STRING_BRAND_SAFETY)
+                && f.usingStrings.contains(STRING_LOGICAL_DUPLICATE);
+        boolean removalMetrics = f.usingStrings.contains(STRING_SPACING_METRIC)
+                && f.usingStrings.contains(STRING_LOGICAL_DUPLICATE_METRIC);
+        if (removalReasons && removalMetrics) {
+            score += 20;
+            evidence.append("|adRemovalSemantics");
+        } else if (f.usingStrings.contains(STRING_LOGICAL_DUPLICATE_METRIC)) {
+            // On its own the second metric key is weak evidence, but it must
+            // still move the score or it would be a ghost discovery entry.
+            score += 5;
+            evidence.append("|duplicateMetric");
+        }
         if (f.shapeConflict) {
             score -= 25;
             evidence.append("|shapeConflict");
@@ -122,12 +145,21 @@ final class CandidateScoring {
      * produced a single high-confidence, unambiguous leader, weaker discovery
      * entries cannot change the outcome and are skipped to keep the strong
      * cold-start path fast.
+     *
+     * <p>The leader must additionally carry the ad-removal semantics feature.
+     * A method that merely reuses the business log strings (X has copied them
+     * into sibling repositories) can score above {@link #ACCEPT_STATIC} on
+     * strings alone, so stopping before the semantic entries run would lock
+     * in the wrong candidate.
      */
     static boolean discoveryCanStop(List<ScoredCandidate> ranked) {
         if (ranked == null || ranked.isEmpty()) {
             return false;
         }
-        return ranked.get(0).score >= ACCEPT_STATIC && !isAmbiguousTop(ranked);
+        ScoredCandidate top = ranked.get(0);
+        return top.score >= ACCEPT_STATIC
+                && !isAmbiguousTop(ranked)
+                && top.evidence.contains("adRemovalSemantics");
     }
 
     static final class CandidateFeatures {

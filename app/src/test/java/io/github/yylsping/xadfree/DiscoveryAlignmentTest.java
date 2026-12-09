@@ -37,7 +37,8 @@ public final class DiscoveryAlignmentTest {
         assertTrue(discovery.contains(CandidateScoring.STRING_SPACING_METRIC));
         assertTrue(discovery.contains(CandidateScoring.STRING_SPACING));
         assertTrue(discovery.contains(CandidateScoring.STRING_BRAND_SAFETY));
-        assertEquals(5, discovery.size());
+        assertTrue(discovery.contains(CandidateScoring.STRING_LOGICAL_DUPLICATE_METRIC));
+        assertEquals(6, discovery.size());
     }
 
     @Test
