@@ -29,6 +29,11 @@ keystore.properties
 dist/
 commandlinetools-*.zip
 
+# Root Markdown is private by default; README is public.
+/*.md
+!/README.md
+!/README_EN.md
+
 # Internal analysis and handoff material
 /.analysis/
 /handoff.md

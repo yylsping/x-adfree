@@ -1,4 +1,6 @@
-# X 12.48.0-release.0 静态分析报告（对照 12.17.0 旧绑定）
+# X 12.48.0-prod.01 静态分析报告（对照 12.17.0 旧绑定）
+
+> 本报告及对应适配实现由 [Costben](https://github.com/Costben) 通过 [PR #1](https://github.com/yylsping/x-adfree/pull/1) 贡献，已合并至主分支；特别感谢其分析、实现与验证。本文保留贡献者的分析记录，不代表 2.1.0 已重新完成真机回归。
 
 > 分析对象：base.apk (12.48.0-prod.01, versionCode 312480001, 17 dex / 171047657 bytes)。
 > 证据来源：dex 二进制解析（string_ids/type_ids/method_ids/class_defs 全链）+ jadx 反编译交叉验证。

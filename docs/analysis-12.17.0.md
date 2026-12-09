@@ -1,5 +1,7 @@
 # X 12.17.0-release.0 静态分析报告（对照 12.3.1-release.0 旧绑定）
 
+> 历史分析：本文记录 2.0.x 架构在 X 12.17.0 上的结论，不代表后续版本的全部数据路径。2.1.0 新增的混淆模型解析、详情页与 Compose 过滤见 [X 12.48.0 分析](analysis-12.48.0.md)，由 [Costben 的 PR #1](https://github.com/yylsping/x-adfree/pull/1) 贡献。
+
 > 分析对象：base.apk (12.17.0-release.0, versionCode 312170000, 17 dex / 235310 类)。
 > 证据来源：JADX 反编译全量代码 + mt-mcp 原始 dex 方法级定位交叉验证。
 > 证据等级标注：VERIFIED_LATEST = 在 12.17.0 中直接验证；INFERRED_CROSS_VERSION = 由两个版本对照推断；
